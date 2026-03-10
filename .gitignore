@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.env
+
+# Node
+node_modules/
+build/
+.env.local
+
+# HuggingFace cache
+*.cache
+
+# OS
+.DS_Store
+Thumbs.db
