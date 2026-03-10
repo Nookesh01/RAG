@@ -24,7 +24,7 @@ function ChatUI() {
     setLoading(true);
 
     try {
-      const res = await axios.post(`${BASE_URL}/ask`, { question: trimmed });
+      const res = await axios.post(`${BASE_URL}/ask`, { question: trimmed }, { timeout: 60000 });
       const botMsg = {
         role: "bot",
         text: res.data.answer,

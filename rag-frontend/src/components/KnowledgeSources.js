@@ -27,7 +27,7 @@ function KnowledgeSources() {
     }
 
     try {
-      await axios.post(`${BASE_URL}/upload-document`, formData);
+      await axios.post(`${BASE_URL}/upload-document`, formData, { timeout: 60000 });     
       const newDocs = Array.from(files).map(f => f.name);
       setDocuments(prev => [...prev, ...newDocs.filter(n => !prev.includes(n))]);
       setFiles([]);

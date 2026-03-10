@@ -2,7 +2,7 @@
 RAG System — Core Logic
 - Embeddings  : sentence-transformers (all-MiniLM-L6-v2)  [free, local]
 - Vector Store: FAISS
-- LLM         : HuggingFace flan-t5-base                   [free, local]
+- LLM         : Groq API (LLaMA3-8b)                      [free, fast]
 - Loaders     : PyPDF2, python-docx, BeautifulSoup
 """
 
@@ -13,7 +13,7 @@ from typing import List, Dict
 import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
-from transformers import pipeline
+from groq import Groq
 import requests
 from bs4 import BeautifulSoup
 
@@ -33,35 +33,30 @@ except ImportError:
 
 # ── Constants ──────────────────────────────────────────────
 EMBED_MODEL   = "sentence-transformers/all-MiniLM-L6-v2"
-LLM_MODEL     = "google/flan-t5-base"
-CHUNK_SIZE    = 500      # characters per chunk
-CHUNK_OVERLAP = 50       # overlap between chunks
-TOP_K         = 4        # number of chunks to retrieve
+GROQ_MODEL = "llama-3.1-8b-instant"
+CHUNK_SIZE    = 600
+CHUNK_OVERLAP = 80
+TOP_K         = 5
 
 
 class RAGSystem:
 
-    def __init__(self):
+    def __init__(self, groq_api_key: str):
         print("⏳ Loading embedding model...")
         self.embedder = SentenceTransformer(EMBED_MODEL)
 
-        print("⏳ Loading LLM (flan-t5-base)...")
-        self.llm = pipeline(
-            "text2text-generation",
-            model=LLM_MODEL,
-            max_new_tokens=512,
-        )
+        print("⏳ Connecting to Groq...")
+        self.groq_client = Groq(api_key=groq_api_key)
 
         # FAISS index (dimension = 384 for MiniLM)
         self.dim   = 384
         self.index = faiss.IndexFlatL2(self.dim)
 
         # Parallel list to FAISS vectors
-        # Each entry: {"text": ..., "source": ...}
         self.chunks: List[Dict] = []
 
         # Track which sources are loaded
-        self.sources: Dict[str, List[int]] = {}  # source -> list of chunk indices
+        self.sources: Dict[str, List[int]] = {}
 
         print("✅ RAG system ready!")
 
@@ -129,7 +124,6 @@ class RAGSystem:
 
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        # Remove nav / footer / script noise
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
 
@@ -154,7 +148,6 @@ class RAGSystem:
         self.index.add(embeddings)
         self.chunks.extend(new_chunks)
 
-        # Track indices for this source (for removal later)
         indices = list(range(start_idx, start_idx + len(new_chunks)))
         if source in self.sources:
             self.sources[source].extend(indices)
@@ -168,12 +161,9 @@ class RAGSystem:
             return False
 
         indices_to_remove = set(self.sources.pop(filename))
-
-        # Mark those chunks as removed
         for i in indices_to_remove:
-            self.chunks[i] = None   # tombstone
+            self.chunks[i] = None
 
-        # Rebuild FAISS index without removed chunks
         self._rebuild_index()
         return True
 
@@ -184,7 +174,6 @@ class RAGSystem:
         self.chunks  = valid_chunks
         self.index   = faiss.IndexFlatL2(self.dim)
 
-        # Rebuild sources map with new indices
         new_sources: Dict[str, List[int]] = {}
         for i, chunk in enumerate(self.chunks):
             src = chunk["source"]
@@ -208,7 +197,7 @@ class RAGSystem:
         query_emb = self.embedder.encode([query])
         query_emb = np.array(query_emb).astype("float32")
 
-        k          = min(top_k, self.index.ntotal)
+        k = min(top_k, self.index.ntotal)
         distances, indices = self.index.search(query_emb, k)
 
         results = []
@@ -221,7 +210,7 @@ class RAGSystem:
     # ── Answer Generation ──────────────────────────────────
 
     def answer(self, question: str, chat_history: List[Dict] = []) -> Dict:
-        """Retrieve relevant chunks and generate an answer."""
+        """Retrieve relevant chunks and generate an answer using Groq."""
         retrieved = self._retrieve(question)
 
         if not retrieved:
@@ -230,18 +219,19 @@ class RAGSystem:
                 "sources": []
             }
 
-        # Build context from retrieved chunks
+        # Build context
         context = "\n\n".join([c["text"] for c in retrieved])
 
-        # Build chat history string
+        # Build chat history
         history_str = ""
         if chat_history:
-            for msg in chat_history[-4:]:   # last 4 messages for context
+            for msg in chat_history[-4:]:
                 role = "User" if msg.get("role") == "user" else "Assistant"
                 history_str += f"{role}: {msg.get('text','')}\n"
 
         # Prompt
-        prompt = f"""You are a helpful assistant. Answer the question using ONLY the context below.
+        prompt = f"""You are a helpful AI assistant. Answer the question using ONLY the context provided below.
+Give a clear, detailed and accurate answer.
 If the answer is not in the context, say "I don't know based on the provided sources."
 
 Context:
@@ -252,11 +242,16 @@ Question: {question}
 
 Answer:"""
 
-        result = self.llm(prompt, max_new_tokens=512, do_sample=False)
-        answer_text = result[0]["generated_text"].strip()
+        # Call Groq API
+        response = self.groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=512,
+            temperature=0.2,   # low temp = more factual answers
+        )
 
-        # Deduplicate sources
-        sources = list(dict.fromkeys(c["source"] for c in retrieved))
+        answer_text = response.choices[0].message.content.strip()
+        sources     = list(dict.fromkeys(c["source"] for c in retrieved))
 
         return {
             "answer": answer_text,

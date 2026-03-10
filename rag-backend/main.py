@@ -1,7 +1,12 @@
+from dotenv import load_dotenv
+load_dotenv()
+import os
+#print("API KEY:", os.getenv("GROQ_API_KEY"))
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List
+
 import uvicorn
 
 from rag import RAGSystem
@@ -17,7 +22,11 @@ app.add_middleware(
 )
 
 # Initialize RAG system once
-rag = RAGSystem()
+# Initialize RAG system once
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+if not GROQ_API_KEY:
+    raise RuntimeError("❌ GROQ_API_KEY not set! Add it to your .env file.")
+rag = RAGSystem(groq_api_key=GROQ_API_KEY)
 
 
 # ─── Request Models ───────────────────────────────────────
@@ -111,4 +120,4 @@ def clear_all():
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True, timeout_keep_alive=120)
